@@ -16,3 +16,7 @@ usr/share/doc/libsane/gt68xx/* usr/share/doc/libsane-common/gt68xx
 usr/share/doc/libsane/matsushita/* usr/share/doc/libsane-common/matsushita
 usr/share/doc/libsane/sceptre/* usr/share/doc/libsane-common/sceptre
 usr/share/doc/libsane/umax/* usr/share/doc/libsane-common/umax
+
+# sp1130n is new on master and absent from 1.4.0, so Ubuntu's list does not
+# carry it. Without this dh_missing aborts the build on its two documents.
+usr/share/doc/libsane/sp1130n/* usr/share/doc/libsane-common/sp1130n
