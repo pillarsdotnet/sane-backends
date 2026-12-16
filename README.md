@@ -69,9 +69,28 @@ that fires here, because the shipped config defaults to
 Unlike the sibling paths at 727, 733 and 744, that one frees nothing, so it
 leaks the `gp_port_info_list` as well as `fp`.
 
-This is the patch worth writing and submitting, and it is why this repository
-builds from upstream source rather than repackaging Ubuntu's: the patch has to
-be tested against master before it goes to a merge request.
+### Fixed, and measured on master
+
+`debian/patches/fix-camera-backend-fd-leaks.patch` is the fix, developed and
+tested against master at `0716533a`. With the same 82 backends enabled: **0
+descriptors over 20 cycles**, against 4 a cycle before, and each of the four
+backends measured individually at 0.
+
+**Closing the fd in `sane_exit()` alone does not work**, which is the part
+worth knowing. `dll.c` calls a backend's exit function only `if (be->inited)`,
+and these backends fail `sane_init()` precisely when no camera is attached — so
+their `sane_exit()` is never reached, the descriptor is stranded, and the
+following `dlclose()` orphans it. The failure paths inside the init functions
+have to close it themselves. `sane_exit()` is fixed too, for the case where
+`sane_init()` succeeds and the client only enumerates.
+
+The fd holders are initialised to `-1`, reset to `-1` after every close, and
+each close is guarded on `>= 0`. Without that, a zero-initialised holder would
+make `sane_exit()` close descriptor 0 — the caller's **stdin** — when
+`sane_init()` failed before `open()`, and dc25's `sane_close()` could
+double-close.
+
+Not yet submitted upstream.
 
 ## The superseded patch
 

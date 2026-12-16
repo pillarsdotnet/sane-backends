@@ -1,0 +1,404 @@
+From 1bf3f0a85d64f9d9b03fee81cfb314a628be0941 Mon Sep 17 00:00:00 2001
+From: "Robert August Vincent II (Bob)" <pillarsdotnet@gmail.com>
+Date: Wed, 16 Dec 2026 10:39:56 -0500
+Subject: [PATCH] dc210, dc240, dc25, gphoto2: close descriptors on sane_init
+ failure
+
+These four backends strand one file descriptor on every
+sane_init()/sane_exit() cycle, so a client that re-enumerates in a loop - a
+server responding to hotplug events, for instance - eventually dies of EMFILE.
+Measured with 82 backends enabled, each of the four leaking exactly 1 a cycle
+when enabled alone.
+
+The three Kodak backends open the camera's tty in init_dc210(), init_dc240()
+and init_dc20() and then return -1 from a later failure without closing it:
+the tty exists on most machines, so open() succeeds and the handshake is what
+fails when no camera is attached. dc210 and dc240 never closed it on any path
+at all, their sane_exit() being empty; dc25 closed it in sane_close(), which
+only a client that reaches sane_open() ever calls.
+
+Closing it in sane_exit() alone is not enough. dll.c calls a backend's exit
+function only "if (be->inited)", and these backends fail sane_init() precisely
+when no camera is attached, so their sane_exit() is never reached - the fd is
+stranded and the following dlclose() orphans it. The failure paths inside the
+init functions therefore have to close it themselves, which is what this does;
+sane_exit() is also fixed, for the case where sane_init() succeeds and the
+client only enumerates.
+
+The fd holders are initialised to -1 and reset to -1 after every close, and
+each close is guarded on >= 0. Without that, a zero-initialised holder would
+make sane_exit() close descriptor 0 - the caller's stdin - when sane_init()
+had failed before open(), and dc25's sane_close() could double-close.
+
+gphoto2 leaks its config file instead. sane_init() opens it and closes it on
+the normal path only; five returns inside the config-reading loop skip the
+fclose(), two of them freeing nothing else either. The one that fires in
+practice is the invalid-port path, because the shipped gphoto2.conf defaults
+to port=serial:/dev/ttyd1, which exists on no current machine:
+
+  init_gphoto2: error: serial:/dev/ttyd1 is not a valid gphoto2 port.
+
+That path now frees the gp_port_info_list and closes the file, the
+invalid-camera path frees the abilities list and closes the file, and the
+returns hidden inside CHECK_RET get a CHECK_RET_FP variant that closes it.
+Memory leaked on the library's own allocation-failure paths is left as it was;
+this is about descriptors.
+
+After, with the same 82 backends: 0 descriptors over 20 cycles, against 4 a
+cycle before, and each backend measured individually at 0.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ backend/dc210.c   | 23 ++++++++++++++++++++++-
+ backend/dc240.c   | 23 ++++++++++++++++++++++-
+ backend/dc25.c    | 28 ++++++++++++++++++++++++++--
+ backend/gphoto2.c | 25 +++++++++++++++++++------
+ 4 files changed, 89 insertions(+), 10 deletions(-)
+
+diff --git a/backend/dc210.c b/backend/dc210.c
+index b6eae40c..08c48705 100644
+--- a/backend/dc210.c
++++ b/backend/dc210.c
+@@ -119,7 +119,7 @@ static int bytes_in_buffer;
+ static int bytes_read_from_buffer;
+ static int total_bytes_read;
+ 
+-static DC210 Camera;
++static DC210 Camera = { .fd = -1 };
+ 
+ static SANE_Range image_range = {
+   0,
+@@ -346,6 +346,8 @@ init_dc210 (DC210 * camera)
+   if (tcgetattr (camera->fd, &tty_orig) == -1)
+     {
+       DBG (2, "init_dc210: error: could not get attributes\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -389,6 +391,8 @@ init_dc210 (DC210 * camera)
+   if (tcsetattr (camera->fd, TCSANOW, &tty_new) == -1)
+     {
+       DBG (2, "init_dc210: error: could not set attributes\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -438,6 +442,8 @@ init_dc210 (DC210 * camera)
+ 	  if (tcsetattr (camera->fd, TCSANOW, &tty_new) == -1)
+ 	    {
+ 	      DBG (2, "init_dc210: error: could not set attributes\n");
++	      close (camera->fd);
++	      camera->fd = -1;
+ 	      return -1;
+ 	    }
+ 	  for (x = 0; x < 3; x++)
+@@ -449,6 +455,8 @@ init_dc210 (DC210 * camera)
+ 	{
+ 	  tcsetattr (camera->fd, TCSANOW, &tty_orig);
+ 	  DBG (2, "init_dc210: error: no suitable baud rate\n");
++	  close (camera->fd);
++	  camera->fd = -1;
+ 	  return -1;
+ 	}
+     }
+@@ -461,6 +469,8 @@ init_dc210 (DC210 * camera)
+   if (tcsetattr (camera->fd, TCSANOW, &tty_new) == -1)
+     {
+       DBG (2, "init_dc210: error: could not set attributes\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -747,6 +757,7 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+     {
+       DBG (2, "error: could not get info\n");
+       close_dc210 (Camera.fd);
++      Camera.fd = -1;
+       return SANE_STATUS_INVAL;
+     }
+   if (Camera.pic_taken == 0)
+@@ -810,6 +821,16 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ void
+ sane_exit (void)
+ {
++  /* sane_init() leaves the camera's tty open, and a client that loops
++     sane_init()/sane_exit() without ever calling sane_open() - a server
++     re-enumerating on hotplug, say - otherwise strands one descriptor per
++     cycle. Guarded because Camera.fd is -1 until init_dc210() succeeds, and
++     closing a zero-initialised 0 would close the caller's stdin. */
++  if (Camera.fd >= 0)
++    {
++      close_dc210 (Camera.fd);
++      Camera.fd = -1;
++    }
+ }
+ 
+ /* Device select/open/close */
+diff --git a/backend/dc240.c b/backend/dc240.c
+index bdab777d..cca5f516 100644
+--- a/backend/dc240.c
++++ b/backend/dc240.c
+@@ -119,7 +119,7 @@ static djpeg_dest_ptr dest_mgr = NULL;
+ static unsigned long cmdrespause = 250000UL;	/* pause after sending cmd */
+ static unsigned long breakpause = 1000000UL;	/* pause after sending break */
+ 
+-static DC240 Camera;
++static DC240 Camera = { .fd = -1 };
+ 
+ static SANE_Range image_range = {
+   0,
+@@ -391,6 +391,8 @@ init_dc240 (DC240 * camera)
+   if (tcgetattr (camera->fd, &tty_orig) == -1)
+     {
+       DBG (1, "init_dc240: error: could not get attributes\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -434,6 +436,8 @@ init_dc240 (DC240 * camera)
+   if (tcsetattr (camera->fd, TCSANOW, &tty_new) == -1)
+     {
+       DBG (1, "init_dc240: error: could not set attributes\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -481,6 +485,8 @@ init_dc240 (DC240 * camera)
+ 
+       tcsetattr (camera->fd, TCSANOW, &tty_orig);
+       DBG (1, "init_dc240: error: no response from camera\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -497,6 +503,8 @@ init_dc240 (DC240 * camera)
+   if (tcsetattr (camera->fd, TCSANOW, &tty_new) == -1)
+     {
+       DBG (1, "init_dc240: error: could not set attributes\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -504,12 +512,16 @@ init_dc240 (DC240 * camera)
+   if (send_pck (camera->fd, open_card_pck) == -1)
+     {
+       DBG (1, "init_dc240: error: send_pck returned -1\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+   if (end_of_data (camera->fd) == -1)
+     {
+       DBG (1, "init_dc240: error: end_of_data returned -1\n");
++      close (camera->fd);
++      camera->fd = -1;
+       return -1;
+     }
+ 
+@@ -942,6 +954,15 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ void
+ sane_exit (void)
+ {
++  /* See the comment in dc210.c: sane_init() leaves the camera's tty open and
++     nothing else closes it, so an enumerate-only client leaks one descriptor
++     per cycle. Guarded so a zero-initialised 0 is never mistaken for an open
++     descriptor. */
++  if (Camera.fd >= 0)
++    {
++      close_dc240 (Camera.fd);
++      Camera.fd = -1;
++    }
+ }
+ 
+ /* Device select/open/close */
+diff --git a/backend/dc25.c b/backend/dc25.c
+index 73eb53da..6b2f215b 100644
+--- a/backend/dc25.c
++++ b/backend/dc25.c
+@@ -129,7 +129,7 @@ static SANE_Bool dumpinquiry;
+ 
+ static SANE_Int info_flags;
+ 
+-static int tfd;			/* Camera File Descriptor */
++static int tfd = -1;		/* Camera File Descriptor */
+ static char tty_name[PATH_MAX];
+ #define DEF_TTY_NAME "/dev/ttyS0"
+ 
+@@ -428,6 +428,8 @@ init_dc20 (char *device, speed_t speed)
+   if (tcgetattr (tfd, &tty_orig) == -1)
+     {
+       DBG (2, "init_dc20: error: could not get attributes\n");
++      close (tfd);
++      tfd = -1;
+       return -1;
+     }
+ 
+@@ -451,6 +453,8 @@ init_dc20 (char *device, speed_t speed)
+   if (tcsetattr (tfd, TCSANOW, &tty_new) == -1)
+     {
+       DBG (2, "init_dc20: error: could not set attributes\n");
++      close (tfd);
++      tfd = -1;
+       return -1;
+     }
+ 
+@@ -473,6 +477,8 @@ init_dc20 (char *device, speed_t speed)
+ 	  if (tcsetattr (tfd, TCSANOW, &tty_new) == -1)
+ 	    {
+ 	      DBG (2, "init_dc20: error: could not set attributes\n");
++	      close (tfd);
++	      tfd = -1;
+ 	      return -1;
+ 	    }
+ 	  if (send_pck (tfd, init_pck) != -1)
+@@ -483,6 +489,8 @@ init_dc20 (char *device, speed_t speed)
+ 	{
+ 	  tcsetattr (tfd, TCSANOW, &tty_orig);
+ 	  DBG (2, "init_dc20: error: no suitable baud rate\n");
++	  close (tfd);
++	  tfd = -1;
+ 	  return -1;
+ 	}
+     }
+@@ -497,6 +505,8 @@ init_dc20 (char *device, speed_t speed)
+   if (tcsetattr (tfd, TCSANOW, &tty_new) == -1)
+     {
+       DBG (2, "init_dc20: error: could not set attributes\n");
++      close (tfd);
++      tfd = -1;
+       return -1;
+     }
+ 
+@@ -1897,6 +1907,7 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+     {
+       DBG (2, "error: could not get info\n");
+       close_dc20 (tfd);
++      tfd = -1;
+       return SANE_STATUS_INVAL;
+     }
+ 
+@@ -1937,6 +1948,15 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ void
+ sane_exit (void)
+ {
++  /* sane_close() closed this, but only a client that got as far as
++     sane_open() ever reaches it; one that merely enumerates leaked the
++     camera's tty on every sane_init()/sane_exit() cycle. Guarded because tfd
++     is -1 until init_dc20() succeeds. */
++  if (tfd >= 0)
++    {
++      close_dc20 (tfd);
++      tfd = -1;
++    }
+ }
+ 
+ /* Device select/open/close */
+@@ -2024,7 +2044,11 @@ sane_close (SANE_Handle handle)
+       pp = NULL;
+     }
+ 
+-  close_dc20 (tfd);
++  if (tfd >= 0)
++    {
++      close_dc20 (tfd);
++      tfd = -1;
++    }
+ 
+   DBG (127, "sane_close returning\n");
+ }
+diff --git a/backend/gphoto2.c b/backend/gphoto2.c
+index 45a87c60..26b86910 100644
+--- a/backend/gphoto2.c
++++ b/backend/gphoto2.c
+@@ -106,6 +106,12 @@
+ 
+ #define CHECK_RET(f) {int res = f; if (res < 0) {DBG (1,"ERROR: %s\n", gp_result_as_string (res)); return (SANE_STATUS_INVAL);}}
+ 
++/* As CHECK_RET, but for the config-reading block in sane_init(), which
++   holds the config file open: the macro hides its return, so without this
++   an early failure there strands the descriptor for the life of the
++   process. */
++#define CHECK_RET_FP(f,fp) {int res = f; if (res < 0) {DBG (1,"ERROR: %s\n", gp_result_as_string (res)); fclose (fp); return (SANE_STATUS_INVAL);}}
++
+ #ifndef PATH_MAX
+ # define PATH_MAX	1024
+ #endif
+@@ -719,17 +725,19 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ 	      DBG (20, "Config file port=%s\n", Cam_data.port);
+ 
+ 	      /* Validate port */
+-	      CHECK_RET (gp_port_info_list_new (&list));
++	      CHECK_RET_FP (gp_port_info_list_new (&list), fp);
+ 	      result = gp_port_info_list_load (list);
+ 	      if (result < 0)
+ 		{
+ 		  gp_port_info_list_free (list);
++		  fclose (fp);
+ 		  return SANE_STATUS_INVAL;
+ 		}
+ 	      entries = gp_port_info_list_count (list);
+ 	      if (entries < 0)
+ 		{
+ 		  gp_port_info_list_free (list);
++		  fclose (fp);
+ 		  return SANE_STATUS_INVAL;
+ 		}
+ 	      for (n = 0; n < entries; n++)
+@@ -741,6 +749,7 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ 		  if (result < 0)
+ 		    {
+ 		      gp_port_info_list_free (list);
++		      fclose (fp);
+ 		      return SANE_STATUS_INVAL;
+ 		    }
+ #ifdef HAVE_GP_PORT_INFO_GET_PATH
+@@ -758,6 +767,8 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ 		  DBG (0,
+ 		       "%s: error: %s is not a valid gphoto2 port.  Use \"gphoto2 --list-ports\" for list.\n",
+ 		       "init_gphoto2", Cam_data.port);
++		  gp_port_info_list_free (list);
++		  fclose (fp);
+ 		  return SANE_STATUS_INVAL;
+ 		}
+ 	    }
+@@ -767,14 +778,14 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ 	      DBG (20, "Config file camera=%s\n", Cam_data.camera_name);
+ 	      sprintf (buf, "Image selection - %s", Cam_data.camera_name);
+ 
+-	      CHECK_RET (gp_abilities_list_new (&al));
+-	      CHECK_RET (gp_abilities_list_load (al, NULL));
+-	      CHECK_RET (entries = gp_abilities_list_count (al));
++	      CHECK_RET_FP (gp_abilities_list_new (&al), fp);
++	      CHECK_RET_FP (gp_abilities_list_load (al, NULL), fp);
++	      CHECK_RET_FP (entries = gp_abilities_list_count (al), fp);
+ 
+ 	      for (n = 0; n < entries; n++)
+ 		{
+-		  CHECK_RET (gp_abilities_list_get_abilities
+-			     (al, n, &abilities));
++		  CHECK_RET_FP (gp_abilities_list_get_abilities
++				(al, n, &abilities), fp);
+ 		  if (strcmp (Cam_data.camera_name, abilities.model) == 0)
+ 		    {
+ 		      break;
+@@ -785,6 +796,8 @@ sane_init (SANE_Int * version_code, SANE_Auth_Callback __sane_unused__ authorize
+ 		  DBG (0,
+ 		       "%s: error: %s is not a valid camera type.  Use \"gphoto2 --list-cameras\" for list.\n",
+ 		       f, Cam_data.camera_name);
++		  gp_abilities_list_free (al);
++		  fclose (fp);
+ 		  return SANE_STATUS_INVAL;
+ 		}
+ 
+-- 
+2.55.0
+
