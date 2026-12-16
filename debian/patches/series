@@ -20,3 +20,5 @@
 #0190-Fix_scanimage_help.patch
 #0205-ftbfs_with_GCC-15.patch
 fix-ftbfs-c23-atomic-var-init.patch
+fix-testsuite-version-filter.patch
+fix-lexmark-x2600-usb-init-imbalance.patch

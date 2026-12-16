@@ -1,0 +1,36 @@
+Description: testsuite/tools: filter the version banner whatever the version
+ sane-desc stamps every generated file with a line naming the version it was
+ built from, and the reference files carry a different one, so check.local
+ filters that line out of both sides before diffing. The filter is a regexp
+ over the version:
+ .
+   sane-backends 1\.[0-9]\.[0-9]\+\([-.0-9a-fgdirty]\+\)\?$
+ .
+ which accepts a release, and a "git describe" suffix, and nothing else. Any
+ version containing a character outside that set - a "+", as every snapshot
+ and most distribution builds use - fails to match, so the line is filtered
+ out of the reference and left in the generated output. Eight of the fourteen
+ modes then fail on a diff of exactly one line, and the failure points at the
+ version string rather than at the regexp that cannot read it.
+ .
+ Matching the generator's own phrase instead is both shorter and independent
+ of how the version is spelled. "from sane-backends " appears only in that
+ banner, in both the HTML and the comment forms.
+Author: Robert August Vincent II (Bob) <pillarsdotnet@gmail.com>
+Forwarded: not yet
+Last-Update: 2026-12-16
+---
+--- a/testsuite/tools/Makefile.am
++++ b/testsuite/tools/Makefile.am
+@@ -32,9 +32,9 @@
+ 	for mode in ascii html-backends-split html-mfgs xml statistics usermap db udev udev+acl udev+hwdb hwdb plist hal hal-new; \
+ 	do \
+ 	  $(SANEDESC) -m $$mode -s $(srcdir)/data >$$mode.res ;\
+-	  grep -v "sane-backends 1\.[0-9]\.[0-9]\+\([-.0-9a-fgdirty]\+\)\?$$" \
++	  grep -v "from sane-backends " \
+ 	       $(srcdir)/data/$$mode.ref >$$mode.ref.flt 2>/dev/null ;\
+-	  grep -v "sane-backends 1\.[0-9]\.[0-9]\+\([-.0-9a-fgdirty]\+\)\?$$" \
++	  grep -v "from sane-backends " \
+ 	       $$mode.res >$$mode.flt 2>/dev/null ;\
+ 	  if diff $$mode.ref.flt $$mode.flt ; \
+ 	  then \

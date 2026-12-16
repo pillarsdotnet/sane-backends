@@ -1,0 +1,50 @@
+Description: lexmark_x2600: initialise USB once per sane_init, not per scan
+ sane_init() and sane_get_devices() both call scan_devices(), which called
+ sanei_usb_init() inside its configuration loop. sane_exit() calls
+ sanei_usb_exit() once. So one init/enumerate/exit cycle called init twice
+ against a single exit, and a backend with more than one line in its .conf
+ would have called it more still.
+ .
+ That strands four descriptors a cycle rather than two, because
+ sanei_usb_init() does not refuse a second call: it runs libusb_init() again
+ over the same sanei_usb_ctx pointer. The first context is orphaned on the
+ spot with nothing left pointing at it, and the reference count, now two,
+ never falls back to zero for the single exit to release the second.
+ .
+ Upstream's own testsuite catches this - usb_backend_lifecycle_test reports
+ "lexmark_x2600: file descriptor count changed after cycle 1 (4 -> 8)" - so
+ "make check" fails on master as it stands.
+ .
+ Calling it once in sane_init() matches what every other USB backend does and
+ balances the existing exit. sane_get_devices() still rescans; it just no
+ longer re-initialises a stack that is already up.
+Author: Robert August Vincent II (Bob) <pillarsdotnet@gmail.com>
+Forwarded: not yet
+Last-Update: 2026-12-16
+---
+--- a/backend/lexmark_x2600.c
++++ b/backend/lexmark_x2600.c
+@@ -656,7 +656,6 @@
+     continue;
+ 
+       DBG (4, "    attach_matching_devices(%s)\n", config_line);
+-      sanei_usb_init();
+       sanei_usb_attach_matching_devices (config_line, attach_one);
+     }
+ 
+@@ -677,6 +676,15 @@
+     *version_code = SANE_VERSION_CODE (SANE_CURRENT_MAJOR, SANE_CURRENT_MINOR, BUILD);
+ 
+ 
++  /* Once, here, and matched by the single sanei_usb_exit() in sane_exit().
++     It used to be called inside scan_devices()' configuration loop, which
++     sane_get_devices() also runs, so an init/enumerate/exit cycle called it
++     twice against one exit. sanei_usb_init() re-runs libusb_init() over the
++     same context pointer rather than refusing, so the first context was
++     orphaned outright and the reference count never fell back to zero to
++     release the second. */
++  sanei_usb_init ();
++
+   SANE_Status status = scan_devices();
+   initialized = SANE_TRUE;
+   return status;
