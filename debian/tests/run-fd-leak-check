@@ -1,0 +1,59 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+# Build debian/tests/fd-leak.c against the INSTALLED libsane and fail if it
+# still strands descriptors across sane_init()/sane_exit().
+#
+# Run against the installed library and not the build tree, because the dll
+# backend finds its backends and its configuration through compiled-in
+# absolute paths - PATH_SANE_CONFIG_DIR, /etc/sane.d/dll.conf and the
+# multiarch backend directory. Pointed at an uninstalled tree it loads NO
+# backends, leaks nothing, and passes. That is the failure mode this script
+# exists to avoid, so it checks for it explicitly below rather than trusting
+# a green run.
+#
+# Usage: debian/tests/run-fd-leak-check [cycles]
+set -euo pipefail
+
+cycles="${1:-12}"
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# ---------------------------------------------------- the check must bite
+# A configuration with no backends would make the measurement meaningless.
+# Both of these are about the library under test, not about this machine's
+# scanners: no scanner needs to be present, only backends that can be loaded.
+conf="/etc/sane.d/dll.conf"
+[ -r "$conf" ] || { echo "FATAL: $conf is missing; libsane-common is not installed" >&2; exit 2; }
+
+enabled="$(grep -cvE '^\s*(#|$)' "$conf" || true)"
+if [ "$enabled" -lt 20 ]; then
+    echo "FATAL: only $enabled backends enabled in $conf." >&2
+    echo "  A leak check against a near-empty dll.conf proves nothing: it" >&2
+    echo "  would pass whether or not the library is fixed." >&2
+    exit 2
+fi
+
+backend_dir="$(dirname "$(find /usr/lib -name 'libsane-dll.so*' -print -quit 2>/dev/null)")"
+[ -d "$backend_dir" ] || { echo "FATAL: cannot find the installed backend directory" >&2; exit 2; }
+present="$(find "$backend_dir" -name 'libsane-*.so*' | wc -l)"
+if [ "$present" -lt 20 ]; then
+    echo "FATAL: only $present backend objects in $backend_dir; expected the full set" >&2
+    exit 2
+fi
+echo "  $enabled backends enabled, $present objects in $backend_dir"
+
+# --------------------------------------------------------------- measure
+cc=${CC:-gcc}
+"$cc" -O0 -g -o "$work/fd-leak" "$here/fd-leak.c" -lsane
+echo "  running $cycles cycles"
+
+# A leak of one descriptor a cycle is a leak. The allowance stays 0.
+if ! "$work/fd-leak" "$cycles" 0; then
+    echo >&2
+    echo "The built library leaks descriptors across sane_init()/sane_exit()." >&2
+    echo "Per-descriptor detail for the last cycle:" >&2
+    "$work/fd-leak" 2 0 dump >&2 || true
+    exit 1
+fi

@@ -1,5 +1,16 @@
-leak-repro
+# Build artifacts. dpkg-buildpackage writes the .deb, .buildinfo and .changes
+# into the PARENT directory, so the last two patterns catch what lands beside
+# this repository when the package is built by hand. THEY ARE NOT SPECULATIVE:
+# building here without them leaves the tree dirty and the next commit sweeps
+# them in.
 *.deb
 *.buildinfo
 *.changes
 sane-backends-*/
+sane-backends_*.orig.tar.gz
+sane-backends_*.dsc
+# The unpacked source, when orig-source.sh is run by hand in the repository.
+.pc/
+# Compiled by debian/tests/run-fd-leak-check, which builds into a temporary
+# directory; this is only for someone compiling it by hand next to the source.
+fd-leak
