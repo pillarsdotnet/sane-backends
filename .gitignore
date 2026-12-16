@@ -1,0 +1,5 @@
+leak-repro
+*.deb
+*.buildinfo
+*.changes
+sane-backends-*/
