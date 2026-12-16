@@ -148,7 +148,9 @@ Not yet submitted upstream.
 
 The repository of record is on the fleet's own Forgejo instance. A filtered
 copy is mirrored to [GitHub](https://github.com/pillarsdotnet/sane-backends)
-on every push.
+on every push that changes something outside `.forgejo`. A push that touches
+only `.forgejo` does not mirror, because the mirror job ignores those paths -
+the filtered copy would be identical, so there would be nothing to send.
 
 **The mirror has no `.forgejo` directory.** The mirror job removes it from
 history, so the build pin, the workflows and `registry-upload` are visible
