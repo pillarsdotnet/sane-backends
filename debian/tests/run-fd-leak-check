@@ -35,9 +35,20 @@ if [ "$enabled" -lt 20 ]; then
     exit 2
 fi
 
-backend_dir="$(dirname "$(find /usr/lib -name 'libsane-dll.so*' -print -quit 2>/dev/null)")"
-[ -d "$backend_dir" ] || { echo "FATAL: cannot find the installed backend directory" >&2; exit 2; }
-present="$(find "$backend_dir" -name 'libsane-*.so*' | wc -l)"
+# NOT "libsane-dll.so": THERE IS NO SUCH FILE. The dll backend is linked into
+# libsane.so.1 itself - nm finds thirteen sane_dll_* symbols there - so
+# searching for it found nothing, dirname of an empty string returned ".", and
+# the count below was zero. That failed the first CI build of this package,
+# and it had passed every local run only because the dll.conf check above
+# exits first on this workstation's trimmed configuration. A guard that is
+# never reached is a guard that is never tested.
+first_backend="$(find /usr/lib -name 'libsane-*.so.1' -print -quit 2>/dev/null || true)"
+if [ -z "$first_backend" ]; then
+    echo "FATAL: no SANE backend objects under /usr/lib; libsane1 is not installed" >&2
+    exit 2
+fi
+backend_dir="$(dirname "$first_backend")"
+present="$(find "$backend_dir" -name 'libsane-*.so.1' | wc -l)"
 if [ "$present" -lt 20 ]; then
     echo "FATAL: only $present backend objects in $backend_dir; expected the full set" >&2
     exit 2

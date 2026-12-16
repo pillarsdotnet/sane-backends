@@ -78,21 +78,60 @@ rm -rf "$src/.git"
 # something.
 mtime="$(TZ=UTC date -u -d "$(echo "$stamp" | sed -E \
     's/(....)(..)(..)(..)(..)(..)/\1-\2-\3 \4:\5:\6/')" +%s)"
-tar --sort=name --owner=root:0 --group=root:0 --mtime="@$mtime" \
+# --mode=go-w IS WHAT MAKES THIS REPRODUCIBLE ACROSS MACHINES, and its
+# absence is why the first CI build disagreed with a tarball built by hand.
+# git records only the executable bit, so a checkout's modes come from the
+# caller's umask: 002 on the workstation gives 664 and 775, the container's
+# 022 gives 644 and 755, and the archives then differ in every single member
+# while listing identical files. Clearing group and other write normalises
+# both to git's own canonical 644 and 755.
+#
+# Two runs on ONE machine were byte-identical before this, which proved the
+# archive does not depend on when it was built and said nothing about where.
+tar --sort=name --owner=root:0 --group=root:0 --mtime="@$mtime" --mode=go-w \
     -czf "$repo_root/../sane-backends_${version}.orig.tar.gz" \
     -C "$workdir" --transform="s,^backends,sane-backends-${version}," \
     backends
 
-mkdir -p "$repo_root/debian/upstream"
-{
-    printf '# Written by debian/orig-source.sh; records what was packaged.\n'
-    printf 'upstream-repo: %s\n' "$UPSTREAM_REPO"
-    printf 'upstream-commit: %s\n' "$UPSTREAM_COMMIT"
-    printf '%s  %s\n' \
-        "$(sha256sum "$repo_root/../sane-backends_${version}.orig.tar.gz" | cut -d' ' -f1)" \
-        "sane-backends_${version}.orig.tar.gz"
-} > "$repo_root/debian/upstream/checksums"
-cat "$repo_root/debian/upstream/checksums"
+# debian/upstream/checksums is a provenance record kept in git, so an
+# automated build VERIFIES it rather than rewriting it. Rewriting would make
+# the file always agree with whatever was just fetched, which is the one thing
+# it must not do: a repointed UPSTREAM_COMMIT whose checksums were never
+# refreshed would then pass silently. It also means a build does not modify
+# its own source tree, which the first CI run proved matters - orig-source.sh
+# died on "Read-only file system" the moment the checkout was not writable.
+#
+# Set ORIG_SOURCE_VERIFY=0 to refresh the record, which is what a maintainer
+# does after moving the pin.
+checksums="$repo_root/debian/upstream/checksums"
+actual="$(sha256sum "$repo_root/../sane-backends_${version}.orig.tar.gz" | cut -d' ' -f1)"
+
+if [ "${ORIG_SOURCE_VERIFY:-1}" = "1" ] && [ -f "$checksums" ]; then
+    recorded="$(awk -v f="sane-backends_${version}.orig.tar.gz" \
+        '$2 == f { print $1 }' "$checksums")"
+    if [ -z "$recorded" ]; then
+        echo "FATAL: $checksums records nothing for sane-backends_${version}.orig.tar.gz" >&2
+        echo "  The pin was moved without refreshing it. Re-run with" >&2
+        echo "  ORIG_SOURCE_VERIFY=0 to record the new tarball." >&2
+        exit 1
+    fi
+    if [ "$recorded" != "$actual" ]; then
+        echo "FATAL: the fetched tarball does not match the recorded checksum." >&2
+        echo "  recorded: $recorded" >&2
+        echo "  actual:   $actual" >&2
+        exit 1
+    fi
+    echo "  checksum matches the committed record" >&2
+else
+    mkdir -p "$repo_root/debian/upstream"
+    {
+        printf '# Written by debian/orig-source.sh; records what was packaged.\n'
+        printf 'upstream-repo: %s\n' "$UPSTREAM_REPO"
+        printf 'upstream-commit: %s\n' "$UPSTREAM_COMMIT"
+        printf '%s  %s\n' "$actual" "sane-backends_${version}.orig.tar.gz"
+    } > "$checksums"
+    cat "$checksums"
+fi
 
 echo >&2
 echo "wrote ../sane-backends_${version}.orig.tar.gz" >&2
