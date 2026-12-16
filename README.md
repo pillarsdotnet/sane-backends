@@ -6,7 +6,14 @@ master and in no release Ubuntu ships.
 
 The pin is in [`.forgejo/upstream.conf`](.forgejo/upstream.conf): a full
 40-character SHA, never a branch or a tag, verified by
-[`debian/orig-source.sh`](debian/orig-source.sh) before it packs a tarball. The
+[`debian/orig-source.sh`](debian/orig-source.sh) before it packs a tarball.
+The tarball is reproducible **across machines**, which took one correction to
+be true: `git` records only the executable bit, so a checkout's modes come
+from the caller's umask, and an archive built under 002 differed from the CI
+container's 022 in every member while listing identical files. `--mode=go-w`
+normalises both to git's canonical 644 and 755. Two runs on one machine had
+agreed before that, which proved only that the archive does not depend on
+when it was built. The
 packaging is Ubuntu's `sane-backends 1.4.0-1ubuntu2` with six patches dropped
 that no longer apply to master. A push to `main` builds and uploads four
 `.deb` files - `libsane1`, `libsane-common`, `libsane-dev`, `sane-utils` - to
