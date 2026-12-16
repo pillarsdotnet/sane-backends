@@ -1,84 +1,104 @@
 # sane-backends
 
-A local build of Ubuntu's `sane-backends` carrying one patch: a fix for
-[`sane-backends` issue 788](https://gitlab.com/sane-project/backends/-/issues/788),
-the file-descriptor leak across `sane_init()`/`sane_exit()` cycles.
+Work on the `sane-backends` file-descriptor leaks, and a local build for the
+fleet until Ubuntu ships a release that carries the upstream fix.
 
-## What leaks, and why
+## Issue 788 is already fixed upstream
 
-`sane_exit()` in the `dll` backend calls every loaded backend's own exit
-function and then `dlclose()`s the library. Of the 45 backends that call
-`sanei_usb_init()`, only **4 ever call `sanei_usb_exit()`**. For the other 41
-the unload destroys the static `sanei_usb_ctx` without `libusb_exit()` having
-run, so the `eventfd` and the `timerfd` that `libusb_init()` created stay open
-for the life of the process with nothing left pointing at them.
+[Issue 788](https://gitlab.com/sane-project/backends/-/issues/788) — descriptors
+leaking across `sane_init()`/`sane_exit()` cycles — was fixed on master by
+[`5419332a`](https://gitlab.com/sane-project/backends/-/commit/5419332a404d3cf65ded7a6c0e7b63e5c7d60aec)
+, "backend: release USB resources on sane_exit", **on 2026-12-14**. It is in no
+release tag, so Ubuntu's `1.4.0-1ubuntu2` does not have it.
 
-A client that loops `sane_init()`/`sane_exit()` — a server that re-enumerates
-on every hotplug event, for instance — therefore strands two descriptors per
-USB-capable backend per cycle, until `socket()` returns `EMFILE`.
+The diagnosis here was reached independently and matches: `sane_exit()` in the
+`dll` backend calls each backend's exit function and then `dlclose()`s the
+library, so a backend that calls `sanei_usb_init()` without a matching
+`sanei_usb_exit()` has its static `sanei_usb_ctx` destroyed by the unload with
+`libusb_exit()` never having run. The `eventfd` and `timerfd` that
+`libusb_init()` created then stay open with nothing pointing at them.
+`sanei_usb` is compiled into each backend separately, which is why the leak
+scales with the number of enabled backends.
 
-`sanei_usb` is compiled into each backend separately, so each has its own
-context and its own copy of the counter. That is what makes the leak scale with
-the number of enabled backends rather than being a single one-off.
-
-## The fix
-
-A library destructor in `sanei/sanei_usb.c`, which runs at `dlclose` — exactly
-the moment the state would otherwise be orphaned. It forces the use count to 1
-and calls the existing `sanei_usb_exit()`, so cleanup runs once however
-unbalanced a backend's own calls were, and a backend that already called
-`sanei_usb_exit()` is left alone.
-
-One change rather than 41, and it covers any backend added later.
+In `1.4.0`, **41 source files call `sanei_usb_init()` with no
+`sanei_usb_exit()`** anywhere in their backend — against a measured +41
+`eventfd` and +41 `timerfd` per cycle. Upstream's fix touches **exactly 41
+files**. That correspondence is what confirms the diagnosis rather than merely
+fitting it.
 
 ## Measured
 
-`leak-repro.c` is the harness: it loops `sane_init()`, `sane_get_devices()`,
-`sane_exit()` and counts the process's descriptors by kind. No scanner and no
-`sane_open()` are needed — enumeration alone leaks.
+`leak-repro.c` loops `sane_init()`, `sane_get_devices()`, `sane_exit()` and
+counts the process's descriptors by kind. No scanner and no `sane_open()` are
+needed — enumeration alone leaks.
 
     gcc -O1 -o leak-repro leak-repro.c -lsane
-    SANE_CONFIG_DIR=/path/to/conf ./leak-repro 10
+    SANE_CONFIG_DIR=/path/to/conf ./leak-repro 10 [dump]
 
-Ten cycles, 92 backends enabled:
+Ten cycles:
 
-| | per cycle | eventfd after 10 | timerfd after 10 |
-|---|---|---|---|
-| stock `1.4.0-1ubuntu2` | 86.2 | 411 | 410 |
-| patched | 4.0 | **0** | **0** |
-| patched, 4 camera backends removed | **0.0** | 0 | 0 |
+| build | backends | eventfd+timerfd | camera residual | total |
+|---|---|---|---|---|
+| Ubuntu `1.4.0-1ubuntu2` | 92 | 82/cycle | 4/cycle | 86.2 |
+| the same, plus the superseded patch below | 92 | 0 | 4/cycle | 4.0 |
+| **upstream master, pristine** | 82 | **0** | 4/cycle | 4.0 |
+| upstream master, pristine | 78 | 0 | 0 | **0.0** |
 
-The 41 `eventfd` and 41 `timerfd` a cycle are exactly the 41 backends that
-never call `sanei_usb_exit()`.
+## What is still broken on master
 
-## The residual is a different bug
+The residual is a **separate, still-unfixed** bug, and it is four backends,
+each leaking exactly 1 descriptor per cycle measured independently:
 
-The 4.0 a cycle that survives the patch is **not** issue 788. It is `dc210`,
-`dc240`, `dc25` and `gphoto2` — obsolete camera backends — opening serial
-ports while enumerating and not closing them: over 40 reloads `/dev/ttyS0` went
-from 3 descriptors to 39 and `gphoto2.conf` from 1 to 13. They are the only
-backends on this system whose libraries even mention a serial device. Remove
-exactly those four and the leak is zero.
+| backend | what it strands |
+|---|---|
+| `dc210`, `dc240`, `dc25` | one `/dev/ttyS0` per cycle |
+| `gphoto2` | one `gphoto2.conf` per cycle |
+
+**`dc210.c` has an empty `sane_exit(void) { }`** while `sane_init()` reaches
+`init_dc210()`, which opens the serial port (`dc210.c:337`). Nothing ever
+closes it. `dc240` and `dc25` have the same shape.
+
+**`gphoto2.c` returns from inside its config-reading loop.** `sanei_config_open`
+at line 682 is matched by `fclose` at 847 on the normal path only; five
+`return SANE_STATUS_INVAL` statements in between skip it. Line 761 is the one
+that fires here, because the shipped config defaults to
+`port=serial:/dev/ttyd1`, which exists on no current machine:
+
+    init_gphoto2: error: serial:/dev/ttyd1 is not a valid gphoto2 port.
+
+Unlike the sibling paths at 727, 733 and 744, that one frees nothing, so it
+leaks the `gp_port_info_list` as well as `fp`.
+
+This is the patch worth writing and submitting, and it is why this repository
+builds from upstream source rather than repackaging Ubuntu's: the patch has to
+be tested against master before it goes to a merge request.
+
+## The superseded patch
+
+`debian/patches/superseded/fix-788-release-libusb-on-unload.patch` fixed 788
+centrally instead, with a library destructor in `sanei/sanei_usb.c` that runs
+at `dlclose` and calls the existing `sanei_usb_exit()`. It works — it took
+`1.4.0` from 86.2 to 4.0 a cycle, verified by `FINI_ARRAYSZ` growing from 8 to
+16 bytes in each backend — and it is kept only as a record.
+
+It is not the fix to carry. Upstream chose the per-backend route two days
+before this was written, and a local build should match upstream rather than
+diverge from it on a bug upstream has already closed.
 
 ## What it means for AirSane
 
-`airsaned` reloads on hotplug, so it was the thing this leak was killing —
-seven core dumps on one host between 2026-11-29 and 2026-12-10, five with the
+`airsaned` reloads on hotplug, so this leak was what kept killing it — seven
+core dumps on one host between 2026-11-29 and 2026-12-10, five with the
 `EMFILE` signature. It carries an opt-in `--persistent-sane-init`
-([PR 155](https://github.com/SimulPiscator/AirSane/pull/155)) that avoids the
-leak by not cycling SANE at all.
+([PR 155](https://github.com/SimulPiscator/AirSane/pull/155)) that sidesteps
+the leak by not cycling SANE at all.
 
-With this patch installed, that option is no longer needed to avoid the leak.
-Measured in `airsaned`'s real reload path, 10 reloads, option **off**:
+With the leak fixed in `sane-backends`, that option is no longer needed for
+this purpose. Measured in `airsaned`'s real reload path, 10 reloads, option
+**off**: 17.2 a reload on stock `1.4.0`, 0.8 with the leak fixed, and 0.0 with
+the four camera backends also out.
 
-| | per reload |
-|---|---|
-| stock libsane | 17.2 |
-| patched | 0.8 |
-| patched, camera backends removed | **0.0** |
-
-That matters beyond tidiness: the option carries a real risk, because AirSane
+That matters beyond tidiness. The option carries a real risk, because AirSane
 issue 149 is a Canon DR-2010C that bands and discolours every scan after the
-first unless `sane_exit()` runs between scans. Fixing the leak in
-`sane-backends` means the estate can leave the option off and keep upstream's
-behaviour.
+first unless `sane_exit()` runs between scans. Fixing the leak properly lets
+the estate leave the option off and keep upstream's behaviour.
