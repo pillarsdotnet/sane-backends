@@ -1,0 +1,22 @@
+# 0040-remove_git.patch is NOT applied here. It creates .tarball-version
+# containing the literal "1.2.1-debian", so that a build from a release
+# tarball does not report its version as UNKNOWN. debian/orig-source.sh
+# already writes .tarball-version, with the actual snapshot version, so this
+# patch both conflicts with it and would replace a correct version with a
+# stale one. Dropping it is not cosmetic: quilt stops at the first patch that
+# fails, so leaving it in meant NONE of the patches below were applied.
+0100-source_spelling.patch
+0125-multiarch_dll_search_path.patch
+0705-kfreebsd.patch
+0150-i386-test.patch
+0155-hurd_PATH_MAX.patch
+0050-Use-python3-shebang.patch
+0060-cross.patch
+0605-fix_groff-warnings.patch
+0200-disable-check-equal-stderr.patch
+0610-fix_groff_font_warnings.patch
+#0180-Escl_force_idle_status.patch
+#0185-fix_memory.patch
+#0190-Fix_scanimage_help.patch
+#0205-ftbfs_with_GCC-15.patch
+fix-ftbfs-c23-atomic-var-init.patch

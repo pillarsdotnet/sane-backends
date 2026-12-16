@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+# yamllint checks correctness and consistency. document-start is disabled
+# because workflow files open with a comment block rather than "---",
+# truthy's key check because workflow files key on "on:", and the length
+# limit matches the comment-heavy style of the workflow files. Same content
+# as the other repositories here, so a file moved between them lints the same.
+extends: default
+rules:
+  document-start: disable
+  line-length:
+    max: 120
+  truthy:
+    check-keys: false

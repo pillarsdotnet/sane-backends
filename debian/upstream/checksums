@@ -1,0 +1,4 @@
+# Written by debian/orig-source.sh; records what was packaged.
+upstream-repo: https://gitlab.com/pillarsdotnet/backends.git
+upstream-commit: 1bf3f0a85d64f9d9b03fee81cfb314a628be0941
+30db547f0fd81fd82773c5115258ed4dc1e4ae26dac9750c78ace59104f5a8fc  sane-backends_1.4.0+git20261216153956.1bf3f0a.orig.tar.gz

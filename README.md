@@ -1,30 +1,75 @@
 # sane-backends
 
-Work on the `sane-backends` file-descriptor leaks, and a local build for the
-fleet until Ubuntu ships a release that carries the upstream fix.
+Builds `libsane` for the fleet from a pinned upstream commit, because the
+descriptor leaks that killed `airsaned` on `acermagic` are fixed on upstream
+master and in no release Ubuntu ships.
 
-## Issue 788 is already fixed upstream
+The pin is in [`.forgejo/upstream.conf`](.forgejo/upstream.conf): a full
+40-character SHA, never a branch or a tag, verified by
+[`debian/orig-source.sh`](debian/orig-source.sh) before it packs a tarball. The
+packaging is Ubuntu's `sane-backends 1.4.0-1ubuntu2` with six patches dropped
+that no longer apply to master. A push to `main` builds and uploads four
+`.deb` files - `libsane1`, `libsane-common`, `libsane-dev`, `sane-utils` - to
+the forge's Debian registry, and refuses to publish any build that still
+leaks.
 
-[Issue 788](https://gitlab.com/sane-project/backends/-/issues/788) — descriptors
-leaking across `sane_init()`/`sane_exit()` cycles — was fixed on master by
+**Retiring this needs two steps, and the second is the one that is easy to
+forget.** Once Ubuntu ships a sane-backends release carrying `5419332a`,
+delete this repository *and delete the four published packages from the
+registry*. Deleting the repository alone leaves every host on our build
+indefinitely.
+
+The reason is `/etc/apt/preferences.d/forgejo`, managed by `roles/sources`,
+which pins the estate's registry to **priority 990** against the archive's
+500. That pin is deliberate and its rationale is written down there:
+*preferring is not the same as out-versioning.* A higher version in the
+archive does not win against a higher-priority repository, so the archive's
+fixed release would sit there unused while hosts kept a frozen snapshot of
+master. The version assertions in
+[`.forgejo/registry-upload`](.forgejo/registry-upload) keep the ordering
+honest for anywhere the pin is absent; they do not retire the package here.
+
+## Two leaks, one of them ours
+
+[Issue 788](https://gitlab.com/sane-project/backends/-/issues/788) - about 86
+descriptors a cycle, one `eventfd` and one `timerfd` for each of the 41
+backends that called `sanei_usb_init()` with no matching `sanei_usb_exit()` -
+was fixed upstream by
 [`5419332a`](https://gitlab.com/sane-project/backends/-/commit/5419332a404d3cf65ded7a6c0e7b63e5c7d60aec)
-, "backend: release USB resources on sane_exit", **on 2026-12-14**. It is in no
-release tag, so Ubuntu's `1.4.0-1ubuntu2` does not have it.
+on 2026-12-14. That commit touches 41 files and does not apply to 1.4.0, which
+is why this package builds master rather than backporting.
 
-The diagnosis here was reached independently and matches: `sane_exit()` in the
-`dll` backend calls each backend's exit function and then `dlclose()`s the
-library, so a backend that calls `sanei_usb_init()` without a matching
-`sanei_usb_exit()` has its static `sanei_usb_ctx` destroyed by the unload with
-`libusb_exit()` never having run. The `eventfd` and `timerfd` that
-`libusb_init()` created then stay open with nothing pointing at them.
-`sanei_usb` is compiled into each backend separately, which is why the leak
-scales with the number of enabled backends.
+What remained after it was four camera backends - `dc210`, `dc240`, `dc25` and
+`gphoto2` - holding a tty or a `FILE*`, at one descriptor each.
+[Merge request 1138](https://gitlab.com/sane-project/backends/-/merge_requests/1138)
+fixes those, and the pinned commit is upstream master plus that one commit.
+Once it merges, repoint `UPSTREAM_REPO` and `UPSTREAM_COMMIT` at the merge
+commit; nothing else here changes.
 
-In `1.4.0`, **41 source files call `sanei_usb_init()` with no
-`sanei_usb_exit()`** anywhere in their backend — against a measured +41
-`eventfd` and +41 `timerfd` per cycle. Upstream's fix touches **exactly 41
-files**. That correspondence is what confirms the diagnosis rather than merely
-fitting it.
+The `dll` backend calls a backend's `sane_exit()` only `if (be->inited)`, and
+these four fail `sane_init()` precisely when no camera is attached, so fixing
+`sane_exit()` alone does not work - the failure paths inside each
+`init_*()` have to close the descriptor themselves. That is the part worth
+remembering.
+
+## The check that gates a publish
+
+[`debian/tests/run-fd-leak-check`](debian/tests/run-fd-leak-check) installs the
+built packages, compiles
+[`debian/tests/fd-leak.c`](debian/tests/fd-leak.c) against the installed
+library, runs 12 `sane_init()`/`sane_exit()` cycles and fails the build if the
+descriptor count grew at all.
+
+It runs against the **installed** library, not the build tree, because the
+`dll` backend finds its backends and its `dll.conf` through compiled-in
+absolute paths: pointed at an uninstalled tree it loads no backends, leaks
+nothing and passes. The script therefore refuses to run unless `dll.conf`
+enables at least 20 backends and at least 20 backend objects are present, so a
+green result cannot mean "nothing was tested".
+
+Growth is measured from the end of the first cycle, not from process start, so
+a one-time allocation during the first `sane_init()` does not fail a build. A
+per-cycle leak still shows between cycle 1 and cycle 12.
 
 ## Measured
 
@@ -91,33 +136,3 @@ make `sane_exit()` close descriptor 0 — the caller's **stdin** — when
 double-close.
 
 Not yet submitted upstream.
-
-## The superseded patch
-
-`debian/patches/superseded/fix-788-release-libusb-on-unload.patch` fixed 788
-centrally instead, with a library destructor in `sanei/sanei_usb.c` that runs
-at `dlclose` and calls the existing `sanei_usb_exit()`. It works — it took
-`1.4.0` from 86.2 to 4.0 a cycle, verified by `FINI_ARRAYSZ` growing from 8 to
-16 bytes in each backend — and it is kept only as a record.
-
-It is not the fix to carry. Upstream chose the per-backend route two days
-before this was written, and a local build should match upstream rather than
-diverge from it on a bug upstream has already closed.
-
-## What it means for AirSane
-
-`airsaned` reloads on hotplug, so this leak was what kept killing it — seven
-core dumps on one host between 2026-11-29 and 2026-12-10, five with the
-`EMFILE` signature. It carries an opt-in `--persistent-sane-init`
-([PR 155](https://github.com/SimulPiscator/AirSane/pull/155)) that sidesteps
-the leak by not cycling SANE at all.
-
-With the leak fixed in `sane-backends`, that option is no longer needed for
-this purpose. Measured in `airsaned`'s real reload path, 10 reloads, option
-**off**: 17.2 a reload on stock `1.4.0`, 0.8 with the leak fixed, and 0.0 with
-the four camera backends also out.
-
-That matters beyond tidiness. The option carries a real risk, because AirSane
-issue 149 is a Canon DR-2010C that bands and discolours every scan after the
-first unless `sane_exit()` runs between scans. Fixing the leak properly lets
-the estate leave the option off and keep upstream's behaviour.

@@ -1,0 +1,29 @@
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+#
+# trivy reads this file automatically when run from the repository root, so a
+# bare `trivy fs .` by hand and whatever CI does apply the same settings.
+db:
+  # This instance's mirror, not ghcr.io or mirror.gcr.io. See the trivy-mirror
+  # repository: it copies the database here twice a day and keeps the pinned
+  # trivy binary in the generic registry. No tag -- trivy appends the schema
+  # version it wants (:2 today) by itself.
+  repository:
+    - forgejo.bobbalisa.org/pillarsdotnet/trivy-db
+
+scan:
+  scanners:
+    - vuln
+
+# Any finding fails the run. No severity floor, on purpose: the standing rule
+# for anything published out of this tree is zero findings, low ones included.
+#
+# A WORD ON WHAT A CLEAN RESULT MEANS HERE. This repository carries AirSane's
+# whole C++ source tree and not one dependency manifest - no package.json, no
+# requirements.txt, no lockfile of any kind (checked 2026-11-29). Everything
+# it links comes from the distribution: sane, jpeg, png, avahi-client,
+# usb-1.0. So trivy finds nothing to read rather than reads something and
+# finds nothing, and this scan is a TRIPWIRE for the day upstream vendors a
+# dependency, not evidence about today's code. Do not read a green run as
+# "the dependencies were checked".
+exit-code: 1

@@ -1,0 +1,61 @@
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+# yamllint over this repository's OWN CI definitions, and nothing else.
+#
+# The estate's other repositories run pre-commit across every file they hold,
+# because everything they hold is theirs. This one also carries code from
+# upstream, and linting that would report other people's YAML: measured on
+# 2026-12-03, an unscoped run over the eight repositories in this position
+# reports 719 findings, 600 of them in one repository and none of them ours.
+# The files pattern keeps the check on .forgejo, where a finding is ours to
+# fix.
+#
+# The gap was not theoretical. An over-long line added to a workflow here on
+# 2026-12-03 went unnoticed, while the identical line failed the lint job in
+# every repository that does run yamllint.
+#
+# Setup:   pre-commit install        (installs the git hook)
+# Run all: pre-commit run --all-files
+# Bump:    pre-commit autoupdate
+repos:
+  - repo: https://github.com/adrienverge/yamllint
+    # Pinned by COMMIT, not by the tag v1.38.0, which is what that tag
+    # pointed at on 2026-12-10. pre-commit clones this rev and runs its
+    # code, in CI as well as locally, and a tag can be moved by whoever
+    # controls the upstream repository. Bump by resolving the new tag:
+    #   git ls-remote https://github.com/adrienverge/yamllint 'refs/tags/<tag>^{}'
+    rev: cba56bcde1fdd01c1deb3f945e69764c291a6530
+    hooks:
+      - id: yamllint
+        files: ^\.forgejo/.*\.ya?ml$
+
+  - repo: local
+    hooks:
+      - id: shellcheck
+        name: shellcheck
+        # --severity=warning, because info and style findings drift between
+        # shellcheck versions while warnings and errors do not. CI installs
+        # the same pinned 0.11.0 from this instance's mirror (see lint.yml).
+        entry: shellcheck --severity=warning
+        language: system
+        types: [shell]
+        # Scoped to this repository's own scripts: the rest of the tree is
+        # upstream, and linting it would report other people's shell.
+        files: ^(\.forgejo|debian)/
+
+  - repo: https://github.com/rbubley/mirrors-prettier
+    # Pinned by COMMIT, not by the tag v3.10.1, which is what that tag
+    # pointed at on 2026-12-10. pre-commit clones this rev and runs its
+    # code, in CI as well as locally, and a tag can be moved by whoever
+    # controls the upstream repository. Bump by resolving the new tag:
+    #   git ls-remote https://github.com/rbubley/mirrors-prettier 'refs/tags/<tag>^{}'
+    rev: c035d5c3fc2ce295b961030061d09de67d9203dc
+    hooks:
+      - id: prettier
+        types_or: [markdown, yaml]
+        # Scoped exactly as yamllint is scoped here, and for a stronger
+        # reason: yamllint only reports on upstream's files, prettier would
+        # REWRITE them. The rest of this tree is upstream's, and reformatting
+        # it would put this repository's house style into other people's
+        # files and into every diff against them afterwards.
+        files: ^\.forgejo/
