@@ -4,7 +4,7 @@ Builds `libsane` for the fleet from a pinned upstream commit, because the
 descriptor leaks that killed `airsaned` on `acermagic` are fixed on upstream
 master and in no release Ubuntu ships.
 
-The pin is in [`.forgejo/upstream.conf`](.forgejo/upstream.conf): a full
+The pin is in `.forgejo/upstream.conf`: a full
 40-character SHA, never a branch or a tag, verified by
 [`debian/orig-source.sh`](debian/orig-source.sh) before it packs a tarball.
 The tarball is reproducible **across machines**, which took one correction to
@@ -33,7 +33,7 @@ which pins the estate's registry to **priority 990** against the archive's
 archive does not win against a higher-priority repository, so the archive's
 fixed release would sit there unused while hosts kept a frozen snapshot of
 master. The version assertions in
-[`.forgejo/registry-upload`](.forgejo/registry-upload) keep the ordering
+`.forgejo/registry-upload` keeps the ordering
 honest for anywhere the pin is absent; they do not retire the package here.
 
 ## Two leaks, one of them ours
@@ -143,3 +143,14 @@ make `sane_exit()` close descriptor 0 — the caller's **stdin** — when
 double-close.
 
 Not yet submitted upstream.
+
+## Where this lives
+
+The repository of record is on the fleet's own Forgejo instance. A filtered
+copy is mirrored to [GitHub](https://github.com/pillarsdotnet/sane-backends)
+on every push.
+
+**The mirror has no `.forgejo` directory.** The mirror job removes it from
+history, so the build pin, the workflows and `registry-upload` are visible
+only on the Forgejo side. That is why this file names those paths rather than
+linking to them: a link would resolve on one side and 404 on the other.
