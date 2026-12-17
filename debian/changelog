@@ -1,3 +1,17 @@
+sane-backends (1.4.0+git20261217142958.cee208d-1) stonking; urgency=medium
+
+  * Move the three fixes for upstream code out of debian/patches and into the
+    pinned upstream commit, submitted as merge requests 1139 (ATOMIC_VAR_INIT,
+    which C23 removed), 1140 (the testsuite version-banner filter) and 1141
+    (the lexmark_x2600 sanei_usb_init imbalance). The package was shipping
+    changes no upstream reviewer had seen; each is now a commit upstream can
+    review, and the tree is the same either way - verified identical to master
+    with the four merge-request diffs applied independently.
+  * Repin to cee208d1: master 0716533a plus merge requests 1138, 1139, 1140
+    and 1141, on the fork's submitted-fixes branch.
+
+ -- Robert August Vincent II (Bob) <pillarsdotnet@gmail.com>  Thu, 17 Dec 2026 09:31:37 -0500
+
 sane-backends (1.4.0+git20261216153956.1bf3f0a-1) stonking; urgency=medium
 
   * Build from a pinned upstream commit instead of the 1.4.0 release:

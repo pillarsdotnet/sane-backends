@@ -19,6 +19,10 @@
 #0185-fix_memory.patch
 #0190-Fix_scanimage_help.patch
 #0205-ftbfs_with_GCC-15.patch
-fix-ftbfs-c23-atomic-var-init.patch
-fix-testsuite-version-filter.patch
-fix-lexmark-x2600-usb-init-imbalance.patch
+
+# THE THREE FIXES FOR UPSTREAM CODE THAT USED TO END THIS FILE are now commits
+# on the pinned upstream branch rather than patches here: the C23
+# ATOMIC_VAR_INIT removal, the testsuite version-banner filter and the
+# lexmark_x2600 sanei_usb_init imbalance, submitted as merge requests 1139,
+# 1140 and 1141. A fix to upstream code belongs upstream; see
+# .forgejo/upstream.conf. What is left below is Debian's own packaging.
