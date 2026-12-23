@@ -1,7 +1,7 @@
 # sane-backends
 
 Builds `libsane` for the fleet from a pinned upstream commit, because the
-descriptor leaks that killed `airsaned` on `acermagic` are fixed on upstream
+descriptor leaks that killed `airsaned` on the scanner host are fixed on upstream
 master and in no release Ubuntu ships.
 
 The pin is in `.forgejo/upstream.conf`: a full
